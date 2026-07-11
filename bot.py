@@ -5,6 +5,7 @@ from datetime import datetime, timedelta
 from zoneinfo import ZoneInfo
 
 import discord
+from aiohttp import web
 from discord import app_commands
 from discord.ext import commands
 from dotenv import load_dotenv
@@ -56,6 +57,39 @@ bot = commands.Bot(command_prefix="!", intents=intents)
 server_state: dict[int, dict] = {}
 
 _scheduler_started = False
+_web_server_started = False
+
+# ============================================
+# Health check server — required for free hosting platforms (e.g. Koyeb)
+# whose free tier only supports Web Services and puts the instance to
+# sleep after ~1 hour without any inbound HTTP traffic. This endpoint
+# gives an external uptime pinger (e.g. UptimeRobot, cron-job.org) or the
+# platform's own health check something to hit. It exposes no bot data —
+# just a static status reply. Not needed for VPS-style hosting.
+# ============================================
+async def health(_request):
+    return web.json_response({
+        "status": "ok",
+        "bot_ready": bot.is_ready(),
+    })
+
+
+async def start_web_server():
+    app = web.Application()
+    app.router.add_get("/", health)
+    runner = web.AppRunner(app)
+    await runner.setup()
+    port = int(os.getenv("PORT", 8000))
+    site = web.TCPSite(runner, "0.0.0.0", port)
+    await site.start()
+    print(f"[Tanex] Health check server listening on port {port}")
+
+
+def ensure_web_server_running():
+    global _web_server_started
+    if not _web_server_started:
+        bot.loop.create_task(start_web_server())
+        _web_server_started = True
 
 
 def is_authorized(interaction: discord.Interaction) -> bool:
@@ -140,6 +174,7 @@ def ensure_scheduler_running():
 @bot.event
 async def on_ready():
     ensure_scheduler_running()
+    ensure_web_server_running()
 
     if GUILD_IDS:
         for gid in GUILD_IDS:
